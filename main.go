@@ -1,10 +1,15 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
 )
 
 type Producto struct {
@@ -21,14 +26,50 @@ var productos = []Producto{
 }
 var siguienteID int64 = 3
 
+var db *sql.DB
+
 func main() {
+
+	dsn := "api_user:api_pass@tcp(127.0.0.1:3306)/api_db?parseTime=true"
+	var err error
+	db, err = sql.Open("mysql", dsn)
+	if err != nil {
+		log.Fatal("error preparando conexión a MySQL: ", err)
+	}
+	db.SetMaxOpenConns(10)
+	db.SetConnMaxLifetime(5 * time.Minute)
+	if err := db.Ping(); err != nil {
+		log.Fatal("no se pudo conectar a MySQL: ", err)
+	}
+	log.Println("Conectado a MySQL")
+
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
-	})
 	mux.HandleFunc("GET /productos", func(w http.ResponseWriter, r *http.Request) {
+		rows, err := db.Query("SELECT id, sku, nombre, precio_centavos, stock FROM productos ORDER BY id")
+		if err != nil {
+			log.Println("error listando productos: ", err)
+			http.Error(w, "error interno", http.StatusInternalServerError)
+			return
+		}
+		defer rows.Close()
+
+		productos := []Producto{}
+		for rows.Next() {
+			var p Producto
+			if err := rows.Scan(&p.ID, &p.SKU, &p.Nombre, &p.PrecioCentavos, &p.Stock); err != nil {
+				log.Println("error leyendo producto: ", err)
+				http.Error(w, "error interno", http.StatusInternalServerError)
+				return
+			}
+			productos = append(productos, p)
+		}
+		if err := rows.Err(); err != nil {
+			log.Println("error recorriendo productos: ", err)
+			http.Error(w, "error interno", http.StatusInternalServerError)
+			return
+		}
+
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(productos)
 	})
@@ -43,9 +84,27 @@ func main() {
 			http.Error(w, "datos inválidos", http.StatusBadRequest)
 			return
 		}
-		nuevo.ID = siguienteID
-		siguienteID++
-		productos = append(productos, nuevo)
+		result, err := db.Exec(
+			"INSERT INTO productos (sku, nombre, precio_centavos, stock) VALUES (?, ?, ?, ?)",
+			nuevo.SKU, nuevo.Nombre, nuevo.PrecioCentavos, nuevo.Stock,
+		)
+		if err != nil {
+			var mysqlErr *mysql.MySQLError
+			if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
+				http.Error(w, "ya existe un producto con ese SKU", http.StatusConflict)
+				return
+			}
+			log.Println("error creando producto: ", err)
+			http.Error(w, "error interno", http.StatusInternalServerError)
+			return
+		}
+		id, err := result.LastInsertId()
+		if err != nil {
+			log.Println("error obteniendo id: ", err)
+			http.Error(w, "error interno", http.StatusInternalServerError)
+			return
+		}
+		nuevo.ID = id
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
 		json.NewEncoder(w).Encode(nuevo)
@@ -57,14 +116,22 @@ func main() {
 			http.Error(w, "id inválido", http.StatusBadRequest)
 			return
 		}
-		for _, p := range productos {
-			if p.ID == id {
-				w.Header().Set("Content-Type", "application/json")
-				json.NewEncoder(w).Encode(p)
-				return
-			}
+		var p Producto
+		err = db.QueryRow(
+			"SELECT id, sku, nombre, precio_centavos, stock FROM productos WHERE id = ?",
+			id,
+		).Scan(&p.ID, &p.SKU, &p.Nombre, &p.PrecioCentavos, &p.Stock)
+		if errors.Is(err, sql.ErrNoRows) {
+			http.Error(w, "producto no encontrado", http.StatusNotFound)
+			return
 		}
-		http.Error(w, "producto no encontrado", http.StatusNotFound)
+		if err != nil {
+			log.Println("error buscando producto: ", err)
+			http.Error(w, "error interno", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(p)
 	})
 
 	mux.HandleFunc("PUT /productos/{id}", func(w http.ResponseWriter, r *http.Request) {
