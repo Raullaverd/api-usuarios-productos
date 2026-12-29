@@ -149,16 +149,33 @@ func main() {
 			http.Error(w, "datos inválidos", http.StatusBadRequest)
 			return
 		}
-		for i, p := range productos {
-			if p.ID == id {
-				datos.ID = id
-				productos[i] = datos
-				w.Header().Set("Content-Type", "application/json")
-				json.NewEncoder(w).Encode(datos)
+		result, err := db.Exec(
+			"UPDATE productos SET sku = ?, nombre = ?, precio_centavos = ?, stock = ? WHERE id = ?",
+			datos.SKU, datos.Nombre, datos.PrecioCentavos, datos.Stock, id,
+		)
+		if err != nil {
+			var mysqlErr *mysql.MySQLError
+			if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
+				http.Error(w, "ya existe un producto con ese SKU", http.StatusConflict)
 				return
 			}
+			log.Println("error actualizando producto: ", err)
+			http.Error(w, "error interno", http.StatusInternalServerError)
+			return
 		}
-		http.Error(w, "producto no encontrado", http.StatusNotFound)
+		filas, err := result.RowsAffected()
+		if err != nil {
+			log.Println("error verificando actualización: ", err)
+			http.Error(w, "error interno", http.StatusInternalServerError)
+			return
+		}
+		if filas == 0 {
+			http.Error(w, "producto no encontrado", http.StatusNotFound)
+			return
+		}
+		datos.ID = id
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(datos)
 	})
 
 	mux.HandleFunc("DELETE /productos/{id}", func(w http.ResponseWriter, r *http.Request) {
