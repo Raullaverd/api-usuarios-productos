@@ -67,6 +67,49 @@ func main() {
 		http.Error(w, "producto no encontrado", http.StatusNotFound)
 	})
 
+	mux.HandleFunc("PUT /productos/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			http.Error(w, "id inválido", http.StatusBadRequest)
+			return
+		}
+		var datos Producto
+		if err := json.NewDecoder(r.Body).Decode(&datos); err != nil {
+			http.Error(w, "JSON inválido", http.StatusBadRequest)
+			return
+		}
+		if datos.SKU == "" || datos.Nombre == "" || datos.PrecioCentavos < 0 || datos.Stock < 0 {
+			http.Error(w, "datos inválidos", http.StatusBadRequest)
+			return
+		}
+		for i, p := range productos {
+			if p.ID == id {
+				datos.ID = id
+				productos[i] = datos
+				w.Header().Set("Content-Type", "application/json")
+				json.NewEncoder(w).Encode(datos)
+				return
+			}
+		}
+		http.Error(w, "producto no encontrado", http.StatusNotFound)
+	})
+
+	mux.HandleFunc("DELETE /productos/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			http.Error(w, "id inválido", http.StatusBadRequest)
+			return
+		}
+		for i, p := range productos {
+			if p.ID == id {
+				productos = append(productos[:i], productos[i+1:]...)
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
+		http.Error(w, "producto no encontrado", http.StatusNotFound)
+	})
+
 	log.Println("Servidor escuchando en http://localhost:8080")
 	log.Fatal(http.ListenAndServe(":8080", mux))
 }
