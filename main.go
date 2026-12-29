@@ -18,6 +18,7 @@ var productos = []Producto{
 	{ID: 1, SKU: "PROD-001", Nombre: "Teclado", PrecioCentavos: 8500000, Stock: 10},
 	{ID: 2, SKU: "PROD-002", Nombre: "Mouse", PrecioCentavos: 4500000, Stock: 25},
 }
+var siguienteID int64 = 3
 
 func main() {
 	mux := http.NewServeMux()
@@ -30,6 +31,25 @@ func main() {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(productos)
 	})
+
+	mux.HandleFunc("POST /productos", func(w http.ResponseWriter, r *http.Request) {
+		var nuevo Producto
+		if err := json.NewDecoder(r.Body).Decode(&nuevo); err != nil {
+			http.Error(w, "JSON inválido", http.StatusBadRequest)
+			return
+		}
+		if nuevo.SKU == "" || nuevo.Nombre == "" || nuevo.PrecioCentavos < 0 || nuevo.Stock < 0 {
+			http.Error(w, "datos inválidos", http.StatusBadRequest)
+			return
+		}
+		nuevo.ID = siguienteID
+		siguienteID++
+		productos = append(productos, nuevo)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		json.NewEncoder(w).Encode(nuevo)
+	})
+
 	log.Println("Servidor escuchando en http://localhost:8080")
 	log.Fatal(http.ListenAndServe(":8080", mux))
 }
