@@ -20,12 +20,6 @@ type Producto struct {
 	Stock          int    `json:"stock"`
 }
 
-var productos = []Producto{
-	{ID: 1, SKU: "PROD-001", Nombre: "Teclado", PrecioCentavos: 8500000, Stock: 10},
-	{ID: 2, SKU: "PROD-002", Nombre: "Mouse", PrecioCentavos: 4500000, Stock: 25},
-}
-var siguienteID int64 = 3
-
 var db *sql.DB
 
 func main() {
@@ -184,16 +178,24 @@ func main() {
 			http.Error(w, "id inválido", http.StatusBadRequest)
 			return
 		}
-		for i, p := range productos {
-			if p.ID == id {
-				productos = append(productos[:i], productos[i+1:]...)
-				w.WriteHeader(http.StatusNoContent)
-				return
-			}
+		result, err := db.Exec("DELETE FROM productos WHERE id = ?", id)
+		if err != nil {
+			log.Println("error borrando producto: ", err)
+			http.Error(w, "error interno", http.StatusInternalServerError)
+			return
 		}
-		http.Error(w, "producto no encontrado", http.StatusNotFound)
+		filas, err := result.RowsAffected()
+		if err != nil {
+			log.Println("error verificando borrado: ", err)
+			http.Error(w, "error interno", http.StatusInternalServerError)
+			return
+		}
+		if filas == 0 {
+			http.Error(w, "producto no encontrado", http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	})
-
 	log.Println("Servidor escuchando en http://localhost:8080")
 	log.Fatal(http.ListenAndServe(":8080", mux))
 }
