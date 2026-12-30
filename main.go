@@ -20,6 +20,10 @@ import (
 	"context"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"os/signal"
+	"sync"
+	"syscall"
 )
 
 type Producto struct {
@@ -103,7 +107,7 @@ func main() {
 			return
 		}
 
-		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		json.NewEncoder(w).Encode(productos)
 	}))
 
@@ -139,7 +143,7 @@ func main() {
 			return
 		}
 		nuevo.ID = id
-		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusCreated)
 		json.NewEncoder(w).Encode(nuevo)
 		registrarAuditoria(r, "crear", "producto", nuevo.ID, "producto creado")
@@ -166,7 +170,7 @@ func main() {
 			http.Error(w, "error interno", http.StatusInternalServerError)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		json.NewEncoder(w).Encode(p)
 	}))
 
@@ -210,7 +214,7 @@ func main() {
 			return
 		}
 		datos.ID = id
-		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		json.NewEncoder(w).Encode(datos)
 		registrarAuditoria(r, "actualizar", "producto", id, "producto actualizado")
 	}))
@@ -240,8 +244,33 @@ func main() {
 		w.WriteHeader(http.StatusNoContent)
 		registrarAuditoria(r, "eliminar", "producto", id, "producto eliminado")
 	}))
+	servidor := &http.Server{
+		Addr:              ":8080",
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	ctx, detener := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer detener()
+
+	go func() {
+		<-ctx.Done()
+		log.Println("apagando servidor...")
+		ctxApagado, cancelar := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancelar()
+		if err := servidor.Shutdown(ctxApagado); err != nil {
+			log.Println("error apagando servidor:", err)
+		}
+	}()
+
 	log.Println("Servidor escuchando en http://localhost:8080")
-	log.Fatal(http.ListenAndServe(":8080", mux))
+	if err := servidor.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		log.Fatal(err)
+	}
+
+	close(canalAuditoria)
+	auditoriaWG.Wait()
+	log.Println("servidor apagado")
 }
 
 func registrarUsuario(w http.ResponseWriter, r *http.Request) {
@@ -609,14 +638,17 @@ type eventoAuditoria struct {
 }
 
 var canalAuditoria = make(chan eventoAuditoria, 100)
+var auditoriaWG sync.WaitGroup
 
 func iniciarAuditoria() {
 	for i := 0; i < 3; i++ {
+		auditoriaWG.Add(1)
 		go trabajadorAuditoria(i + 1)
 	}
 }
 
 func trabajadorAuditoria(numero int) {
+	defer auditoriaWG.Done()
 	for evento := range canalAuditoria {
 		_, err := db.Exec(
 			"INSERT INTO audit_logs (usuario_id, accion, entidad, entidad_id, detalle) VALUES (?, ?, ?, ?, ?)",
