@@ -69,6 +69,7 @@ func main() {
 		log.Fatal("no se pudo conectar a MySQL: ", err)
 	}
 	log.Println("Conectado a MySQL")
+	iniciarAuditoria()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /auth/registro", registrarUsuario)
@@ -141,6 +142,7 @@ func main() {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
 		json.NewEncoder(w).Encode(nuevo)
+		registrarAuditoria(r, "crear", "producto", nuevo.ID, "producto creado")
 
 	}))
 
@@ -210,6 +212,7 @@ func main() {
 		datos.ID = id
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(datos)
+		registrarAuditoria(r, "actualizar", "producto", id, "producto actualizado")
 	}))
 
 	mux.HandleFunc("DELETE /productos/{id}", proteger(func(w http.ResponseWriter, r *http.Request) {
@@ -235,6 +238,7 @@ func main() {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+		registrarAuditoria(r, "eliminar", "producto", id, "producto eliminado")
 	}))
 	log.Println("Servidor escuchando en http://localhost:8080")
 	log.Fatal(http.ListenAndServe(":8080", mux))
@@ -291,6 +295,8 @@ func registrarUsuario(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusCreated)
+	r = r.WithContext(context.WithValue(r.Context(), usuarioIDKey, id))
+	registrarAuditoria(r, "crear", "usuario", id, "usuario registrado")
 	json.NewEncoder(w).Encode(Usuario{
 		ID:     id,
 		Nombre: req.Nombre,
@@ -354,7 +360,8 @@ func iniciarSesion(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "error interno", http.StatusInternalServerError)
 		return
 	}
-
+	r = r.WithContext(context.WithValue(r.Context(), usuarioIDKey, usuario.ID))
+	registrarAuditoria(r, "login", "usuario", usuario.ID, "inicio de sesión")
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	json.NewEncoder(w).Encode(map[string]any{
 		"token":             tokenFirmado,
@@ -555,6 +562,7 @@ func actualizarUsuario(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	json.NewEncoder(w).Encode(Usuario{ID: id, Nombre: req.Nombre, Email: req.Email})
+	registrarAuditoria(r, "actualizar", "usuario", id, "usuario actualizado")
 }
 
 func eliminarUsuario(w http.ResponseWriter, r *http.Request) {
@@ -589,4 +597,59 @@ func eliminarUsuario(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+	registrarAuditoria(r, "eliminar", "usuario", id, "usuario eliminado")
+}
+
+type eventoAuditoria struct {
+	UsuarioID *int64
+	Accion    string
+	Entidad   string
+	EntidadID *int64
+	Detalle   string
+}
+
+var canalAuditoria = make(chan eventoAuditoria, 100)
+
+func iniciarAuditoria() {
+	for i := 0; i < 3; i++ {
+		go trabajadorAuditoria(i + 1)
+	}
+}
+
+func trabajadorAuditoria(numero int) {
+	for evento := range canalAuditoria {
+		_, err := db.Exec(
+			"INSERT INTO audit_logs (usuario_id, accion, entidad, entidad_id, detalle) VALUES (?, ?, ?, ?, ?)",
+			evento.UsuarioID, evento.Accion, evento.Entidad, evento.EntidadID, evento.Detalle,
+		)
+		if err != nil {
+			log.Printf("trabajador de auditoría %d: error guardando evento: %v", numero, err)
+		}
+	}
+}
+
+func registrarAuditoria(r *http.Request, accion string, entidad string, entidadID int64, detalle string) {
+	var usuarioID *int64
+	if id, ok := usuarioIDDesdeContexto(r); ok {
+		usuarioID = &id
+	}
+
+	var entidadIDPtr *int64
+	if entidadID > 0 {
+		entidadIDPtr = &entidadID
+	}
+
+	evento := eventoAuditoria{
+		UsuarioID: usuarioID,
+		Accion:    accion,
+		Entidad:   entidad,
+		EntidadID: entidadIDPtr,
+		Detalle:   detalle,
+	}
+
+	select {
+	case canalAuditoria <- evento:
+	default:
+		log.Println("canal de auditoría lleno, evento no registrado:", accion, entidad, entidadID)
+	}
 }
