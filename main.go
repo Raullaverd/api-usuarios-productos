@@ -73,6 +73,10 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /auth/registro", registrarUsuario)
 	mux.HandleFunc("POST /auth/login", iniciarSesion)
+	mux.HandleFunc("GET /usuarios", proteger(listarUsuarios))
+	mux.HandleFunc("GET /usuarios/{id}", proteger(obtenerUsuario))
+	mux.HandleFunc("PUT /usuarios/{id}", proteger(actualizarUsuario))
+	mux.HandleFunc("DELETE /usuarios/{id}", proteger(eliminarUsuario))
 	mux.HandleFunc("GET /productos", proteger(func(w http.ResponseWriter, r *http.Request) {
 		rows, err := db.Query("SELECT id, sku, nombre, precio_centavos, stock FROM productos ORDER BY id")
 		if err != nil {
@@ -388,4 +392,201 @@ func proteger(siguiente http.HandlerFunc) http.HandlerFunc {
 func usuarioIDDesdeContexto(r *http.Request) (int64, bool) {
 	id, ok := r.Context().Value(usuarioIDKey).(int64)
 	return id, ok
+}
+
+func listarUsuarios(w http.ResponseWriter, r *http.Request) {
+	pagina := 1
+	limite := 20
+
+	if valor := r.URL.Query().Get("pagina"); valor != "" {
+		numero, err := strconv.Atoi(valor)
+		if err != nil || numero < 1 {
+			http.Error(w, "pagina inválida", http.StatusBadRequest)
+			return
+		}
+		pagina = numero
+	}
+
+	if valor := r.URL.Query().Get("limite"); valor != "" {
+		numero, err := strconv.Atoi(valor)
+		if err != nil || numero < 1 || numero > 100 {
+			http.Error(w, "limite inválido", http.StatusBadRequest)
+			return
+		}
+		limite = numero
+	}
+
+	var total int
+	if err := db.QueryRow("SELECT COUNT(*) FROM usuarios").Scan(&total); err != nil {
+		log.Println("error contando usuarios:", err)
+		http.Error(w, "error interno", http.StatusInternalServerError)
+		return
+	}
+
+	desplazamiento := (pagina - 1) * limite
+	rows, err := db.Query(
+		"SELECT id, nombre, email FROM usuarios ORDER BY id LIMIT ? OFFSET ?",
+		limite, desplazamiento,
+	)
+	if err != nil {
+		log.Println("error listando usuarios:", err)
+		http.Error(w, "error interno", http.StatusInternalServerError)
+		return
+	}
+	defer rows.Close()
+
+	usuarios := []Usuario{}
+	for rows.Next() {
+		var u Usuario
+		if err := rows.Scan(&u.ID, &u.Nombre, &u.Email); err != nil {
+			log.Println("error leyendo usuario:", err)
+			http.Error(w, "error interno", http.StatusInternalServerError)
+			return
+		}
+		usuarios = append(usuarios, u)
+	}
+	if err := rows.Err(); err != nil {
+		log.Println("error recorriendo usuarios:", err)
+		http.Error(w, "error interno", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	json.NewEncoder(w).Encode(map[string]any{
+		"datos":  usuarios,
+		"pagina": pagina,
+		"limite": limite,
+		"total":  total,
+	})
+}
+
+func obtenerUsuario(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		http.Error(w, "id inválido", http.StatusBadRequest)
+		return
+	}
+
+	var u Usuario
+	err = db.QueryRow(
+		"SELECT id, nombre, email FROM usuarios WHERE id = ?",
+		id,
+	).Scan(&u.ID, &u.Nombre, &u.Email)
+	if err == sql.ErrNoRows {
+		http.Error(w, "usuario no encontrado", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		log.Println("error buscando usuario:", err)
+		http.Error(w, "error interno", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	json.NewEncoder(w).Encode(u)
+}
+
+func actualizarUsuario(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		http.Error(w, "id inválido", http.StatusBadRequest)
+		return
+	}
+
+	var req struct {
+		Nombre   string `json:"nombre"`
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "JSON inválido", http.StatusBadRequest)
+		return
+	}
+
+	req.Nombre = strings.TrimSpace(req.Nombre)
+	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
+	if req.Nombre == "" || !strings.Contains(req.Email, "@") {
+		http.Error(w, "nombre y correo válido son obligatorios", http.StatusBadRequest)
+		return
+	}
+	if req.Password != "" && len(req.Password) < 8 {
+		http.Error(w, "la contraseña debe tener mínimo 8 caracteres", http.StatusBadRequest)
+		return
+	}
+
+	var existe int64
+	err = db.QueryRow("SELECT id FROM usuarios WHERE id = ?", id).Scan(&existe)
+	if err == sql.ErrNoRows {
+		http.Error(w, "usuario no encontrado", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		log.Println("error buscando usuario:", err)
+		http.Error(w, "error interno", http.StatusInternalServerError)
+		return
+	}
+
+	if req.Password != "" {
+		hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+		if err != nil {
+			log.Println("error generando huella:", err)
+			http.Error(w, "error interno", http.StatusInternalServerError)
+			return
+		}
+		_, err = db.Exec(
+			"UPDATE usuarios SET nombre = ?, email = ?, password_hash = ? WHERE id = ?",
+			req.Nombre, req.Email, string(hash), id,
+		)
+	} else {
+		_, err = db.Exec(
+			"UPDATE usuarios SET nombre = ?, email = ? WHERE id = ?",
+			req.Nombre, req.Email, id,
+		)
+	}
+	if err != nil {
+		if strings.Contains(err.Error(), "1062") {
+			http.Error(w, "el correo ya está registrado", http.StatusConflict)
+			return
+		}
+		log.Println("error actualizando usuario:", err)
+		http.Error(w, "error interno", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	json.NewEncoder(w).Encode(Usuario{ID: id, Nombre: req.Nombre, Email: req.Email})
+}
+
+func eliminarUsuario(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		http.Error(w, "id inválido", http.StatusBadRequest)
+		return
+	}
+
+	propioID, ok := usuarioIDDesdeContexto(r)
+	if ok && propioID == id {
+		http.Error(w, "no puedes borrar tu propio usuario", http.StatusBadRequest)
+		return
+	}
+
+	resultado, err := db.Exec("DELETE FROM usuarios WHERE id = ?", id)
+	if err != nil {
+		log.Println("error borrando usuario:", err)
+		http.Error(w, "error interno", http.StatusInternalServerError)
+		return
+	}
+
+	filas, err := resultado.RowsAffected()
+	if err != nil {
+		log.Println("error verificando borrado:", err)
+		http.Error(w, "error interno", http.StatusInternalServerError)
+		return
+	}
+	if filas == 0 {
+		http.Error(w, "usuario no encontrado", http.StatusNotFound)
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
 }
