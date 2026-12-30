@@ -10,6 +10,10 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+
+	"strings"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 type Producto struct {
@@ -18,6 +22,12 @@ type Producto struct {
 	Nombre         string `json:"nombre"`
 	PrecioCentavos int64  `json:"precio_centavos"`
 	Stock          int    `json:"stock"`
+}
+
+type Usuario struct {
+	ID     int64  `json:"id"`
+	Nombre string `json:"nombre"`
+	Email  string `json:"email"`
 }
 
 var db *sql.DB
@@ -38,7 +48,7 @@ func main() {
 	log.Println("Conectado a MySQL")
 
 	mux := http.NewServeMux()
-
+	mux.HandleFunc("POST /auth/registro", registrarUsuario)
 	mux.HandleFunc("GET /productos", func(w http.ResponseWriter, r *http.Request) {
 		rows, err := db.Query("SELECT id, sku, nombre, precio_centavos, stock FROM productos ORDER BY id")
 		if err != nil {
@@ -198,4 +208,62 @@ func main() {
 	})
 	log.Println("Servidor escuchando en http://localhost:8080")
 	log.Fatal(http.ListenAndServe(":8080", mux))
+}
+
+func registrarUsuario(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Nombre   string `json:"nombre"`
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "JSON inválido", http.StatusBadRequest)
+		return
+	}
+
+	req.Nombre = strings.TrimSpace(req.Nombre)
+	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
+
+	if req.Nombre == "" || !strings.Contains(req.Email, "@") || len(req.Password) < 8 {
+		http.Error(w, "nombre, correo válido y contraseña de mínimo 8 caracteres son obligatorios", http.StatusBadRequest)
+		return
+	}
+
+	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+	if err != nil {
+		log.Println("error cifrando contraseña:", err)
+		http.Error(w, "error interno", http.StatusInternalServerError)
+		return
+	}
+
+	resultado, err := db.Exec(
+		"INSERT INTO usuarios (nombre, email, password_hash) VALUES (?, ?, ?)",
+		req.Nombre, req.Email, string(hash),
+	)
+	if err != nil {
+		var mysqlErr *mysql.MySQLError
+		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
+			http.Error(w, "el correo ya está registrado", http.StatusConflict)
+			return
+		}
+		log.Println("error registrando usuario:", err)
+		http.Error(w, "error interno", http.StatusInternalServerError)
+		return
+	}
+
+	id, err := resultado.LastInsertId()
+	if err != nil {
+		log.Println("error obteniendo id de usuario:", err)
+		http.Error(w, "error interno", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusCreated)
+	json.NewEncoder(w).Encode(Usuario{
+		ID:     id,
+		Nombre: req.Nombre,
+		Email:  req.Email,
+	})
 }
