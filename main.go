@@ -83,7 +83,44 @@ func main() {
 	mux.HandleFunc("PUT /usuarios/{id}", proteger(actualizarUsuario))
 	mux.HandleFunc("DELETE /usuarios/{id}", proteger(eliminarUsuario))
 	mux.HandleFunc("GET /productos", proteger(func(w http.ResponseWriter, r *http.Request) {
-		rows, err := db.Query("SELECT id, sku, nombre, precio_centavos, stock FROM productos ORDER BY id")
+		pagina := 1
+		limite := 20
+
+		if valor := r.URL.Query().Get("pagina"); valor != "" {
+			numero, err := strconv.Atoi(valor)
+			if err != nil || numero < 1 {
+				http.Error(w, "pagina inválida", http.StatusBadRequest)
+				return
+			}
+			pagina = numero
+		}
+
+		if valor := r.URL.Query().Get("limite"); valor != "" {
+			numero, err := strconv.Atoi(valor)
+			if err != nil || numero < 1 || numero > 100 {
+				http.Error(w, "limite inválido", http.StatusBadRequest)
+				return
+			}
+			limite = numero
+		}
+
+		busqueda := strings.TrimSpace(r.URL.Query().Get("buscar"))
+		patron := "%" + busqueda + "%"
+		var total int
+		if err := db.QueryRow(
+			"SELECT COUNT(*) FROM productos WHERE nombre LIKE ? OR sku LIKE ?",
+			patron, patron,
+		).Scan(&total); err != nil {
+			log.Println("error contando productos:", err)
+			http.Error(w, "error interno", http.StatusInternalServerError)
+			return
+		}
+
+		desplazamiento := (pagina - 1) * limite
+		rows, err := db.Query(
+			"SELECT id, sku, nombre, precio_centavos, stock FROM productos WHERE nombre LIKE ? OR sku LIKE ? ORDER BY id LIMIT ? OFFSET ?",
+			patron, patron, limite, desplazamiento,
+		)
 		if err != nil {
 			log.Println("error listando productos: ", err)
 			http.Error(w, "error interno", http.StatusInternalServerError)
@@ -108,7 +145,12 @@ func main() {
 		}
 
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		json.NewEncoder(w).Encode(productos)
+		json.NewEncoder(w).Encode(map[string]any{
+			"datos":  productos,
+			"pagina": pagina,
+			"limite": limite,
+			"total":  total,
+		})
 	}))
 
 	mux.HandleFunc("POST /productos", proteger(func(w http.ResponseWriter, r *http.Request) {
