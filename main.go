@@ -61,7 +61,24 @@ func main() {
 	}
 	jwtSecret = []byte(secreto)
 
-	dsn := "api_user:api_pass@tcp(127.0.0.1:3306)/api_db?parseTime=true"
+	dbHost := os.Getenv("DB_HOST")
+	if dbHost == "" {
+		dbHost = "127.0.0.1"
+	}
+	dbPuerto := os.Getenv("DB_PORT")
+	if dbPuerto == "" {
+		dbPuerto = "3306"
+	}
+	dbNombre := os.Getenv("DB_NAME")
+	if dbNombre == "" {
+		dbNombre = "api_db"
+	}
+	dbUsuario := os.Getenv("DB_USER")
+	dbClave := os.Getenv("DB_PASSWORD")
+	if dbUsuario == "" || dbClave == "" {
+		log.Fatal("faltan DB_USER o DB_PASSWORD en el entorno")
+	}
+	dsn := dbUsuario + ":" + dbClave + "@tcp(" + dbHost + ":" + dbPuerto + ")/" + dbNombre + "?parseTime=true"
 	var err error
 	db, err = sql.Open("mysql", dsn)
 	if err != nil {

@@ -3,14 +3,36 @@ services:
     image: mysql:8.0
     container_name: api-mysql
     environment:
-      MYSQL_ROOT_PASSWORD: rootpass
-      MYSQL_DATABASE: api_db
-      MYSQL_USER: api_user
-      MYSQL_PASSWORD: api_pass
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root_pass}
+      MYSQL_DATABASE: ${DB_NAME:-api_db}
+      MYSQL_USER: ${DB_USER:-api_user}
+      MYSQL_PASSWORD: ${DB_PASSWORD:-api_pass}
     ports:
       - "3306:3306"
     volumes:
       - mysql_data:/var/lib/mysql
+      - ./schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p$$MYSQL_ROOT_PASSWORD"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build: .
+    container_name: api-usuarios-productos
+    environment:
+      DB_HOST: mysql
+      DB_PORT: "3306"
+      DB_NAME: ${DB_NAME:-api_db}
+      DB_USER: ${DB_USER:-api_user}
+      DB_PASSWORD: ${DB_PASSWORD:-api_pass}
+      JWT_SECRET: ${JWT_SECRET:-secreto-local-de-practica-1234567890}
+    ports:
+      - "8080:8080"
+    depends_on:
+      mysql:
+        condition: service_healthy
 
 volumes:
   mysql_data:
