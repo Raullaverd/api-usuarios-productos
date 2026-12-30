@@ -17,6 +17,8 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"context"
+
 	"github.com/golang-jwt/jwt/v5"
 )
 
@@ -43,6 +45,10 @@ type claimsJWT struct {
 var db *sql.DB
 var jwtSecret []byte
 
+type claveContexto string
+
+const usuarioIDKey claveContexto = "usuario_id"
+
 func main() {
 
 	secreto := os.Getenv("JWT_SECRET")
@@ -67,7 +73,7 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /auth/registro", registrarUsuario)
 	mux.HandleFunc("POST /auth/login", iniciarSesion)
-	mux.HandleFunc("GET /productos", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /productos", proteger(func(w http.ResponseWriter, r *http.Request) {
 		rows, err := db.Query("SELECT id, sku, nombre, precio_centavos, stock FROM productos ORDER BY id")
 		if err != nil {
 			log.Println("error listando productos: ", err)
@@ -94,9 +100,10 @@ func main() {
 
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(productos)
-	})
+	}))
 
-	mux.HandleFunc("POST /productos", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /productos", proteger(func(w http.ResponseWriter, r *http.Request) {
+
 		var nuevo Producto
 		if err := json.NewDecoder(r.Body).Decode(&nuevo); err != nil {
 			http.Error(w, "JSON inválido", http.StatusBadRequest)
@@ -130,9 +137,10 @@ func main() {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
 		json.NewEncoder(w).Encode(nuevo)
-	})
 
-	mux.HandleFunc("GET /productos/{id}", func(w http.ResponseWriter, r *http.Request) {
+	}))
+
+	mux.HandleFunc("GET /productos/{id}", proteger(func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil {
 			http.Error(w, "id inválido", http.StatusBadRequest)
@@ -154,9 +162,9 @@ func main() {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(p)
-	})
+	}))
 
-	mux.HandleFunc("PUT /productos/{id}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("PUT /productos/{id}", proteger(func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil {
 			http.Error(w, "id inválido", http.StatusBadRequest)
@@ -198,9 +206,9 @@ func main() {
 		datos.ID = id
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(datos)
-	})
+	}))
 
-	mux.HandleFunc("DELETE /productos/{id}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("DELETE /productos/{id}", proteger(func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil {
 			http.Error(w, "id inválido", http.StatusBadRequest)
@@ -223,7 +231,7 @@ func main() {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
-	})
+	}))
 	log.Println("Servidor escuchando en http://localhost:8080")
 	log.Fatal(http.ListenAndServe(":8080", mux))
 }
@@ -350,4 +358,34 @@ func iniciarSesion(w http.ResponseWriter, r *http.Request) {
 		"vence_en_segundos": 3600,
 		"usuario":           usuario,
 	})
+}
+func proteger(siguiente http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		encabezado := r.Header.Get("Authorization")
+		tokenTexto, ok := strings.CutPrefix(encabezado, "Bearer ")
+		if !ok || strings.TrimSpace(tokenTexto) == "" {
+			http.Error(w, "token requerido", http.StatusUnauthorized)
+			return
+		}
+
+		claims := &claimsJWT{}
+		token, err := jwt.ParseWithClaims(tokenTexto, claims, func(token *jwt.Token) (any, error) {
+			if token.Method != jwt.SigningMethodHS256 {
+				return nil, errors.New("método de firma no permitido")
+			}
+			return jwtSecret, nil
+		}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
+		if err != nil || !token.Valid {
+			http.Error(w, "token inválido o vencido", http.StatusUnauthorized)
+			return
+		}
+
+		ctx := context.WithValue(r.Context(), usuarioIDKey, claims.UsuarioID)
+		siguiente(w, r.WithContext(ctx))
+	}
+}
+
+func usuarioIDDesdeContexto(r *http.Request) (int64, bool) {
+	id, ok := r.Context().Value(usuarioIDKey).(int64)
+	return id, ok
 }
