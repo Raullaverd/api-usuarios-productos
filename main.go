@@ -13,7 +13,11 @@ import (
 
 	"strings"
 
+	"os"
+
 	"golang.org/x/crypto/bcrypt"
+
+	"github.com/golang-jwt/jwt/v5"
 )
 
 type Producto struct {
@@ -30,9 +34,22 @@ type Usuario struct {
 	Email  string `json:"email"`
 }
 
+type claimsJWT struct {
+	UsuarioID int64  `json:"uid"`
+	Email     string `json:"email"`
+	jwt.RegisteredClaims
+}
+
 var db *sql.DB
+var jwtSecret []byte
 
 func main() {
+
+	secreto := os.Getenv("JWT_SECRET")
+	if len(secreto) < 32 {
+		log.Fatal("falta JWT_SECRET de mínimo 32 caracteres")
+	}
+	jwtSecret = []byte(secreto)
 
 	dsn := "api_user:api_pass@tcp(127.0.0.1:3306)/api_db?parseTime=true"
 	var err error
@@ -49,6 +66,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /auth/registro", registrarUsuario)
+	mux.HandleFunc("POST /auth/login", iniciarSesion)
 	mux.HandleFunc("GET /productos", func(w http.ResponseWriter, r *http.Request) {
 		rows, err := db.Query("SELECT id, sku, nombre, precio_centavos, stock FROM productos ORDER BY id")
 		if err != nil {
@@ -265,5 +283,71 @@ func registrarUsuario(w http.ResponseWriter, r *http.Request) {
 		ID:     id,
 		Nombre: req.Nombre,
 		Email:  req.Email,
+	})
+}
+
+func iniciarSesion(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "JSON inválido", http.StatusBadRequest)
+		return
+	}
+
+	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
+	if req.Email == "" || req.Password == "" {
+		http.Error(w, "correo y contraseña son obligatorios", http.StatusBadRequest)
+		return
+	}
+
+	var usuario Usuario
+	var hash string
+	err := db.QueryRow(
+		"SELECT id, nombre, email, password_hash FROM usuarios WHERE email = ?",
+		req.Email,
+	).Scan(&usuario.ID, &usuario.Nombre, &usuario.Email, &hash)
+	if err == sql.ErrNoRows {
+		http.Error(w, "correo o contraseña incorrectos", http.StatusUnauthorized)
+		return
+	}
+	if err != nil {
+		log.Println("error buscando usuario:", err)
+		http.Error(w, "error interno", http.StatusInternalServerError)
+		return
+	}
+
+	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)); err != nil {
+		http.Error(w, "correo o contraseña incorrectos", http.StatusUnauthorized)
+		return
+	}
+
+	ahora := time.Now()
+	claims := claimsJWT{
+		UsuarioID: usuario.ID,
+		Email:     usuario.Email,
+		RegisteredClaims: jwt.RegisteredClaims{
+			Subject:   strconv.FormatInt(usuario.ID, 10),
+			IssuedAt:  jwt.NewNumericDate(ahora),
+			ExpiresAt: jwt.NewNumericDate(ahora.Add(time.Hour)),
+		},
+	}
+
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	tokenFirmado, err := token.SignedString(jwtSecret)
+	if err != nil {
+		log.Println("error firmando token:", err)
+		http.Error(w, "error interno", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	json.NewEncoder(w).Encode(map[string]any{
+		"token":             tokenFirmado,
+		"tipo":              "Bearer",
+		"vence_en_segundos": 3600,
+		"usuario":           usuario,
 	})
 }
